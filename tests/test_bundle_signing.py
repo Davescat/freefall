@@ -119,3 +119,49 @@ def test_the_build_output_says_what_it_did_and_how_to_undo_it():
     assert "Undo: make app-adhoc" in text
     assert "Remove the local identity: make forget-signing" in text
     assert "signing: ad hoc. Each rebuild drops macOS permissions" in text
+
+
+@pytest.mark.parametrize("sign_result", [0, 1])
+def test_hands_free_reuses_local_identity_and_restores_search_list(tmp_path, sign_result):
+    # Exercise the real wrapper with fake tools, including a failed signing run.
+    scripts = BUNDLE.parent
+    assert 'scripts/sign-hands-free.sh "$app"' in (scripts / "hands-free.sh").read_text()
+    wrapper = tmp_path / "sign-hands-free.sh"
+    shutil.copyfile(scripts / wrapper.name, wrapper)
+    fingerprint = "1" * 40
+    keychain = tmp_path / "Library/Keychains/freefall-signing.keychain-db"
+    password = tmp_path / "Library/Application Support/Freefall/signing-keychain.pass"
+    for file in (keychain, password):
+        file.parent.mkdir(parents=True)
+        file.touch()
+    commands = {
+        "plutil": "echo ai.freefall.app.handsfree",
+        "local-identity.sh": f"echo {fingerprint}",
+        "security": """
+if [ "$#" = 3 ] && [ "$1" = list-keychains ]; then
+    echo '    "/original keychain"'
+else
+    printf '[%s]' "$@" >> calls
+    echo >> calls
+fi""",
+        "codesign": f'echo "$@" >> signatures; exit {sign_result}',
+    }
+    for name, body in commands.items():
+        tool = tmp_path / name
+        tool.write_text("#!/bin/sh\n" + body + "\n")
+        tool.chmod(0o755)
+    result = subprocess.run(
+        ["sh", str(wrapper), "test app.app"],
+        cwd=tmp_path,
+        env={"HOME": str(tmp_path), "PATH": f"{tmp_path}:/usr/bin:/bin"},
+    )
+    assert result.returncode == sign_result
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        f"[list-keychains][-d][user][-s][/original keychain][{keychain}]",
+        "[list-keychains][-d][user][-s][/original keychain]",
+        f"[lock-keychain][{keychain}]",
+    ]
+    signatures = (tmp_path / "signatures").read_text()
+    assert f"--sign {fingerprint}" in signatures and "--sign -" not in signatures
+    if sign_result == 0:
+        assert f'identifier "ai.freefall.app.handsfree" and certificate leaf = H"{fingerprint}"' in signatures

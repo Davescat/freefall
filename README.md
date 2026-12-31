@@ -22,7 +22,13 @@ app/scripts/hands-free.sh
 open "app/build/Freefall Hands-Free.app"
 ```
 
-The build reuses the matching release's bundled Python runtime and packages the modified client and server separately. It leaves the original app in place. This local build is ad-hoc signed, so macOS may ask for permissions again after each rebuild. Upstream releases and the built-in updater do not include this feature. Rebuild from this branch to retain it.
+The build reuses the matching release's bundled Python runtime and packages the modified client and server separately. It leaves the original app in place. Use this script for future updates and replace the previous Hands-Free app in the same location. Upstream releases and the built-in updater do not include Hands-free.
+
+### Permissions across local updates
+
+The first build creates a local signing certificate or reuses Freefall’s existing one. When moving from an ad hoc build, approve the new **Freefall Hands-Free** entry once. If an enabled switch still refers to the old build, remove that entry and add the new copy in Privacy & Security. Quit and reopen the app.
+
+Keep the certificate and the bundle ID `ai.freefall.app.handsfree` unchanged. The script uses the dedicated keychain `~/Library/Keychains/freefall-signing.keychain-db`, then locks it and restores your keychain search list. Its unlock password is in `~/Library/Application Support/Freefall/signing-keychain.pass`. Both files are private to your account. Only run trusted build scripts because software running as you can access them. Neither file belongs in Git. Deleting the signing identity, including via `make forget-signing`, will require new approvals. This certificate is for local builds on this Mac.
 
 ---
 

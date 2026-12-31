@@ -40,8 +40,7 @@ rm -f "$server"/__pycache__/session.*.pyc
 # Catch changes to the upstream constants before signing the package.
 grep -Fq "FREEFALL_BUNDLE = \"$bundle_id\"" "$package/act/focus.py"
 grep -Fq "\"read\", \"$bundle_id\", \"provider\"" "$package/cli.py"
-codesign --force --options runtime --entitlements Resources/Freefall.entitlements --sign - "$app"
-codesign --verify --deep --strict "$app"
+scripts/sign-hands-free.sh "$app"
 if [ -e "$out" ]; then
     mv "$out" "$stage/previous.app"
 fi
