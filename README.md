@@ -2,8 +2,8 @@
 
 This fork adds **Hands-free** next to **Live** in the menu bar. Use your regular model. No Live subscription, speech API key or Talk shortcut is required.
 
-1. Quit the original Freefall before opening **Freefall Hands-Free**. Both copies share settings and the local helper port.
-2. Connect your model, choose a mode and enable **Hands-free**. Allow Microphone and Speech Recognition when prompted. If macOS asks again, grant Screen Recording and Accessibility to this build.
+1. Quit the original Freefall before opening **Freefall Hands-Free**. Both copies use the same local helper port. They have separate macOS permissions and preferences.
+2. Connect your model, choose a mode and enable **Hands-free**. Allow Microphone and Speech Recognition when prompted. In Privacy & Security, use the **Freefall Hands-Free** entry for Screen Recording and Accessibility. If it is missing, click **+** and select the Hands-Free app. Quit and reopen it after granting access.
 3. Say **“Freefall, open Notes”** as one phrase. Pause for about 0.8 seconds. Wait for recognition to finish before asking again.
 4. Say **“Freefall, stop listening”**, switch Hands-free off, or use Stop to close the mic. Switching modes, disconnecting, screen lock and quitting also switch it off. It starts off at launch.
 
