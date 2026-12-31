@@ -120,7 +120,7 @@ struct PopoverView: View {
                 firstTask.padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
-            talkHint.padding(.horizontal, 14).padding(.top, 6)
+            if !state.handsFreeRequested { talkHint.padding(.horizontal, 14).padding(.top, 6) }
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
             }
@@ -321,6 +321,7 @@ struct PopoverView: View {
                 .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
+            .disabled(state.handsFreeRequested || state.live)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
             .help("Talk: hold \(state.companion.talk.display)")
             TextField("Ask Freefall to do something", text: $state.draft)
@@ -379,31 +380,41 @@ struct PopoverView: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// Live: always-on voice + screen session (README: Live mode).
-    var liveToggle: some View {
-        HStack(spacing: 8) {
-            Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Live").font(T.label).foregroundStyle(P.ink)
-                if !state.live, let error = state.liveError {
-                    // Why Live did not start or stopped (a missing key, a dead proxy, a closed session), kept after it switched off.
-                    Text(error).font(T.caption).foregroundStyle(P.cutawayInk)
-                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+    /// Keep both choices within the space of the original Live row so
+    /// the command panel still fits on a short display.
+    var voiceModes: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 12) {
+                Toggle("Hands-free", isOn: Binding(get: { state.handsFreeRequested }, set: { state.setHandsFree($0) }))
+                    .disabled(state.live || state.listening || state.wantsLive)
+                    .accessibilityLabel("Hands-free listening")
+                    .help("Listen on this Mac. Only requests starting with “Freefall” go to your regular model.")
+                Spacer(minLength: 0)
+                Toggle("Live", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
+                    .disabled(state.handsFreeRequested)
+                    .accessibilityLabel("Live mode")
+                    .help("Talk while a Live model watches and acts.")
+            }
+            .font(T.label).foregroundStyle(P.ink).toggleStyle(.switch).controlSize(.small)
+            Group {
+                if state.handsFreeRequested {
+                    Text(state.handsFreeNote ?? (state.handsFreeStarting ? "Checking permissions…"
+                         : "Mic on · Say “Freefall” before each request. Say “Freefall, stop listening” to switch off."))
+                } else if state.live {
+                    Text(state.liveDetail ?? "Listening and watching")
+                } else if let error = state.handsFreeNote ?? state.liveError {
+                    Text(error).foregroundStyle(P.cutawayInk).textSelection(.enabled)
                 } else {
-                    Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
-                        .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+                    Text("Hands-free listens locally for “Freefall” + a request.")
                 }
             }
-            Spacer()
-            Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
-                .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                .accessibilityLabel("Live mode")
+            .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
+            voiceModes.padding(.bottom, 3)
             ModeSegments(mode: state.modePick, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."

@@ -1,3 +1,31 @@
+## Freefall Hands-Free for macOS
+
+This fork adds **Hands-free** next to **Live** in the menu bar. Use your regular model. No Live subscription, speech API key or Talk shortcut is required.
+
+1. Quit the original Freefall before opening **Freefall Hands-Free**. Both copies share settings and the local helper port.
+2. Connect your model, choose a mode and enable **Hands-free**. Allow Microphone and Speech Recognition when prompted. If macOS asks again, grant Screen Recording and Accessibility to this build.
+3. Say **“Freefall, open Notes”** as one phrase. Pause for about 0.8 seconds. Wait for recognition to finish before asking again.
+4. Say **“Freefall, stop listening”**, switch Hands-free off, or use Stop to close the mic. Switching modes, disconnecting, screen lock and quitting also switch it off. It starts off at launch.
+
+The Mac transcribes short phrases in memory with Apple on-device speech recognition. Choose a supported language in Settings → Voice. Only a final transcript beginning with “Freefall” (including the dictation spelling “Free fall”) can submit a request. The wake word is removed first. A bare wake word does not arm the next phrase. Microphone audio from this mode stays on the Mac. Requests and screen context still follow the usual model, history, sharing and confirmation settings.
+
+The menu bar shows **Mic on** while listening. Hands-free ignores audio during transcription and pending confirmations. Continuous recordings that reach 30 seconds are discarded. Anyone nearby, including audio playing through speakers, can say the wake word. It does not identify the speaker. Try Dry-run first.
+
+### Build this fork on Apple silicon
+
+With Apple's command line tools and the [official 0.6.0 app](https://github.com/walidboulanouar/freefall/releases/tag/v0.6.0) in Applications, run the following from the checkout.
+
+```sh
+app/scripts/hands-free.sh
+open "app/build/Freefall Hands-Free.app"
+```
+
+The build reuses the matching release's bundled Python runtime and packages the modified client and server separately. It leaves the original app in place. This local build is ad-hoc signed, so macOS may ask for permissions again after each rebuild. Upstream releases and the built-in updater do not include this feature. Rebuild from this branch to retain it.
+
+---
+
+## Upstream Freefall documentation
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-logo-dark.png">

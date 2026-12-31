@@ -1297,9 +1297,13 @@ class Session:
                 ):
                     raise ValueError("unknown routine")
                 if spoken:
-                    # The app's on-device transcript of the push to talk this
-                    # brain could not transcribe (`speech_fallback`): handled
-                    # as speech, with the pointer from its input.audio.end.
+                    # Hands-free has no audio.end. Never reuse a previous
+                    # recording's pointer or allow ambient speech to grant Drive.
+                    # Push-to-talk fallback keeps its audio.end pointer.
+                    if "pointer" in d:
+                        if self.drive_open is not None:
+                            return
+                        self.request_pointer = _point(d["pointer"])
                     await self.heard(d["text"])
                 elif not replay and await self.answers_drive(d["text"], "text"):
                     pass  # a yes or no to the open Drive ask, not a new task

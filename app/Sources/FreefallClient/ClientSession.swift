@@ -107,6 +107,8 @@ public struct SessionEvents {
     public var frame: (CapturedFrame) -> Void = { _ in }
     /// A current, fixed-text capture problem ended; a safe real frame flowed.
     public var captureRecovered: (String) -> Void = { _ in }
+    public var confirmationOpened: () -> Void = {}
+    public var cancelHandsFree: () -> Void = {}
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -657,7 +659,9 @@ public final class ClientSession {
     var captureRestarts = 0
     var captureRestart: DispatchWorkItem?
     /// The displays sleep: a capture cannot start until they wake.
-    var screensAsleep = false
+    var screensAsleep = false {
+        didSet { if screensAsleep { events.cancelHandsFree() } }
+    }
     var screenObservers: [NSObjectProtocol] = []
     var lockObservers: [NSObjectProtocol] = []
 
@@ -926,6 +930,15 @@ public final class ClientSession {
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
+    }
+
+    /// No audio or audio.end precedes a wake-word request. Preserve the
+    /// pointer at the pause and never let late recognition undo a stop.
+    public func sendHandsFree(_ text: String, pointer: ClientState.Point) {
+        guard !stopped, !screensAsleep, live == nil, overlay?.model.confirm == nil else { return }
+        var request = InputTextAppend(text: text, spoken: true)
+        request.pointer = pointer
+        send(EventType.inputTextAppend, request)
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
@@ -2251,6 +2264,7 @@ public final class ClientSession {
     }
 
     func confirm(_ r: ConfirmRequest) {
+        events.confirmationOpened()
         if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
@@ -2969,6 +2983,7 @@ public final class ClientSession {
     /// screen. The brain answers the nack with "Paused", or with nothing when
     /// a touch already paused the task, so the client says it.
     public func userStop() {
+        events.cancelHandsFree()
         stops += 1
         halt(nack: .escape)
         stopped = true

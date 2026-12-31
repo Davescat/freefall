@@ -1,5 +1,5 @@
 import Foundation
-import FreefallClient
+@testable import FreefallClient
 import FreefallCore
 import Testing
 @testable import FreefallApp
@@ -487,4 +487,150 @@ private func runOverlayErrorReset(_ state: AppState) {
     #expect(!state.listening && state.session == nil)
     state.stopListening()
     #expect(state.overlay.model.state != .thinking)
+}
+
+// MARK: - Hands-free (synthetic PCM, no microphone, network or real speech service)
+
+private final class OfflineSpeechStub: OnDeviceRecognizer {
+    var supported = true
+    var granted = true
+    var result = "Freefall, open Safari"
+    var delayed = false
+    private let lock = NSLock()
+    private var waiting: CheckedContinuation<String, Never>?
+    var pending: Bool { lock.withLock { waiting != nil } }
+    func supportsOnDevice(_ locale: Locale) -> Bool { supported }
+    func authorize() async -> Bool { granted }
+    func transcribe(_ pcm: Data, locale: Locale) async throws -> String {
+        if !delayed { return result }
+        return await withCheckedContinuation { c in lock.withLock { waiting = c } }
+    }
+    func finish() {
+        let reply = lock.withLock { defer { waiting = nil }; return waiting }
+        reply?.resume(returning: result)
+    }
+}
+
+@Suite(.serialized) @MainActor struct HandsFreeTests {
+    private let mic = FakeMic()
+    private let speech = OfflineSpeechStub()
+    let sound = PCMChunker.littleEndian(Array(repeating: 2000, count: 960))
+    let quiet = Data(count: 1920)
+
+    private func waitFor(_ ready: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if ready() { return }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try #require(ready())
+    }
+
+    private func started() async throws -> AppState {
+        let state = watchState(mic)
+        state.handsFreeSpeech = speech
+        state.wire(try #require(state.session))
+        #expect(!state.handsFreeRequested)
+        state.setHandsFree(true)
+        try await waitFor { state.handsFree }
+        #expect(mic.starts == 1 && state.menuBarActivity.microphoneOpen)
+        return state
+    }
+
+    private func phrase() {
+        for _ in 0..<10 { mic.emit(sound) }
+        for _ in 0..<20 { mic.emit(quiet) }
+    }
+
+    @Test func strictPrefixOnly() {
+        for ambient in ["", "Freefall!", "Freefall", "Hey Freefall, open Notes", "freefalling fast",
+                        "a free fall", "open Mail", "Freefall123 go", "Freefall ..."] {
+            #expect(HandsFreeRequest.command(ambient) == nil)
+        }
+        #expect(HandsFreeRequest.command(" Free fall, open Notes.") == "open Notes.")
+        #expect(HandsFreeRequest.command("FREEFALL — Show me this") == "Show me this")
+    }
+
+    @Test func pauseAndLimits() {
+        var detector = HandsFreeSegmenter()
+        for _ in 0..<100 { #expect(detector.push(quiet) == nil) }
+        for _ in 0..<2 { #expect(detector.push(sound) == nil) }
+        for _ in 0..<25 { #expect(detector.push(quiet) == nil) }
+        for _ in 0..<8 { #expect(detector.push(sound) == nil) }
+        for _ in 0..<19 { #expect(detector.push(quiet) == nil) }
+        guard case .utterance(let pcm) = detector.push(quiet) else {
+            Issue.record("Expected a complete phrase")
+            return
+        }
+        #expect(pcm.count == (6 + 8 + 20) * 1920)
+        for _ in 0..<749 { #expect(detector.push(sound) == nil) }
+        #expect(detector.push(sound) == .tooLong)
+        for _ in 0..<50 { #expect(detector.push(sound) == nil) }
+        for _ in 0..<30 { #expect(detector.push(quiet) == nil) }
+    }
+
+    @Test func staysOpenAcrossRequestsAndNeverForwardsAmbientSpeech() async throws {
+        speech.delayed = true
+        let state = try await started()
+        var sent = [Envelope]()
+        let connection = try #require(state.session?.connection)
+        connection.sentTap = { sent.append($0) }
+        state.startListening()
+        #expect(!state.live && !state.listening && mic.starts == 1)
+        for text in ["open Mail", "Freefall, open Notes", "Free fall scroll down", "Freefall stop listening."] {
+            speech.result = text
+            phrase()
+            try await waitFor { speech.pending }
+            speech.finish()
+            try await waitFor { state.handsFreeNote == nil }
+        }
+        #expect(sent.compactMap { $0.data["text"]?.string } == ["open Notes", "scroll down"])
+        #expect(sent.allSatisfy { $0.type == EventType.inputTextAppend && $0.data["spoken"]?.bool == true && $0.data["pointer"] != nil })
+        #expect(connection.sentFrames == 0)
+        #expect(!state.handsFree && mic.stops == 1 && state.audioSeq == 0)
+    }
+
+    @Test func pendingTranscriptsCannotCrossStopOrConfirmation() async throws {
+        speech.delayed = true
+        let state = try await started()
+        var sent = false
+        state.session?.connection.sentTap = { if $0.type == EventType.inputTextAppend { sent = true } }
+        phrase()
+        try await waitFor { speech.pending }
+        state.session?.events.confirmationOpened()
+        speech.finish()
+        try await waitFor { state.handsFreeNote == nil }
+        #expect(!sent)
+        phrase()
+        try await waitFor { speech.pending }
+        state.session?.userStop()
+        speech.finish()
+        try await Task.sleep(nanoseconds: 30_000_000)
+        #expect(!sent && !state.handsFree && mic.stops == 1)
+    }
+
+    @Test func offWhileAskingAndDeniedSpeechLeaveMicClosed() async throws {
+        let state = watchState(mic)
+        state.handsFreeSpeech = speech
+        state.setHandsFree(true)
+        state.setHandsFree(false)
+        await Task.yield()
+        #expect(!state.handsFreeRequested && mic.starts == 0)
+        speech.granted = false
+        state.setHandsFree(true)
+        try await waitFor { !state.handsFreeRequested }
+        #expect(mic.starts == 0 && state.handsFreeNote != nil)
+        speech.supported = false
+        state.setHandsFree(true)
+        #expect(mic.starts == 0 && !state.handsFreeRequested)
+    }
+
+    @Test func stalledMicClosesAndLateChunksCannotReopenIt() async throws {
+        let state = try await started()
+        let old = mic.onChunk
+        state.audioClock = { .greatestFiniteMagnitude }
+        state.checkMicrophoneAudio()
+        old?(sound)
+        await Task.yield()
+        #expect(!state.handsFreeRequested && mic.stops == 1 && state.audioSeq == 0)
+    }
 }

@@ -301,7 +301,7 @@ def test_the_app_side_contract_is_in_the_protocol_doc():
 # ---------------------------------------------- the app's on-device transcript
 
 
-def _receive(data, pointer_before=None):
+def _receive(data, pointer_before=None, drive_open=None):
     """Feed one input.text.append to a Session; returns (started, stopped, events, pointer)."""
     import json
 
@@ -322,6 +322,7 @@ def _receive(data, pointer_before=None):
 
         s.emit, s.start, s.stop = emit, start, stop
         s.request_pointer = pointer_before
+        s.drive_open = drive_open
         await s.receive(json.dumps({"type": "input.text.append", "data": data}))
         pointer = s.request_pointer
         await s.close()
@@ -329,6 +330,22 @@ def _receive(data, pointer_before=None):
 
     pointer = asyncio.run(run())
     return started, stopped, events, pointer
+
+
+def test_hands_free_uses_the_pointer_at_the_pause():
+    point = {"x": 720, "y": 240}
+    started, stopped, events, pointer = _receive(
+        {"text": "scroll down", "spoken": True, "pointer": point}, pointer_before=(40, 60)
+    )
+    assert started == [("scroll down", True)] and not stopped and not events
+    assert pointer == point
+
+
+def test_hands_free_cannot_approve_drive():
+    started, stopped, events, _ = _receive(
+        {"text": "yes", "spoken": True, "pointer": {"x": 1, "y": 2}}, drive_open="pending"
+    )
+    assert not started and not stopped and not events
 
 
 def test_a_spoken_transcript_from_the_app_starts_a_user_task_and_keeps_the_release_pointer():

@@ -464,6 +464,21 @@ final class AppState: ObservableObject {
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
+    // Permission and transcription jobs are scoped to one explicit activation.
+    // Never persist an open mic or resume it after a reconnect.
+    @Published private(set) var handsFree = false
+    @Published private(set) var handsFreeStarting = false
+    @Published private(set) var handsFreeNote: String?
+    var handsFreeRequested: Bool { handsFree || handsFreeStarting }
+    var microphoneActive: Bool { listening || live || handsFree }
+    var handsFreeSpeech: OnDeviceRecognizer = AppleOnDeviceSpeech()
+    var requestMic: () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) }
+    private var handsFreeJob: Task<Void, Never>?
+    private var handsFreeSegmenter = HandsFreeSegmenter()
+    private var handsFreeLocale = Locale.current
+    private var handsFreeDeadline: TimeInterval?
+    private var handsFreeRun = UUID()
+    private var handsFreeTurn = UUID()
     @Published var live = false
     @Published var liveDetail: String?
     /// Why the last Live start failed, from the brain's live.state; shown
@@ -824,7 +839,7 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
+        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: microphoneActive)
     }
 
     /// The streaming indicator line, while connected.
@@ -1420,7 +1435,16 @@ final class AppState: ObservableObject {
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
-        s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
+        s.microphoneOpen = { [weak self] in self?.microphoneActive ?? false }
+        s.events.cancelHandsFree = { [weak self, weak s] in
+            guard let self, self.session === s else { return }
+            self.endHandsFree()
+        }
+        s.events.confirmationOpened = { [weak self, weak s] in
+            guard let self, self.session === s, self.handsFree else { return }
+            self.handsFreeTurn = UUID()
+            self.handsFreeSegmenter = HandsFreeSegmenter()
+        }
         s.events.task = { [weak self, weak s] t in
             // Only the current, open session's tasks (public #1445): a late
             // update from a closed or dropped one would bring back a task
@@ -1749,6 +1773,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        endHandsFree()
         session?.userStop()
         if demo == .running && !pendingText.isEmpty {
             // No task was sent, so no stopped task update will arrive.
@@ -1774,7 +1799,8 @@ final class AppState: ObservableObject {
 
     /// Starts the watchdog for one capture run and wires the mic callbacks to
     /// that run's generation, so a late callback from an earlier run is ignored.
-    private func beginAudioCapture(requiresLive: Bool) {
+    private enum CaptureUse { case talk, live, handsFree }
+    private func beginAudioCapture(_ use: CaptureUse) {
         audioWarningShowing = false
         audioWatchLock.lock()
         audioGeneration &+= 1
@@ -1789,17 +1815,25 @@ final class AppState: ObservableObject {
         }
         // Push to talk sends only to the session it started on; Live follows
         // the current session (a reconnect keeps Live on).
-        let talkSession = requiresLive ? nil : session
+        let talkSession = use == .talk ? session : nil
         mic.onChunk = { [weak self, weak talkSession] c in
             guard let self else { return }
             self.audioWatchLock.lock()
             let current = self.audioGeneration
             self.audioWatchLock.unlock()
             guard current == gen else { return }
-            if requiresLive && !self.live { return }
-            self.audioSeq &+= 1
-            (requiresLive ? self.session : talkSession)?.sendAudio(c, seq: self.audioSeq)
             self.noteAudio(gen, at: self.audioClock())
+            if use == .handsFree {
+                // This branch never calls sendAudio, even as the mode changes.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.audioGeneration == gen else { return }
+                    self.hearHandsFree(c)
+                }
+                return
+            }
+            if use == .live && !self.live { return }
+            self.audioSeq &+= 1
+            (use == .live ? self.session : talkSession)?.sendAudio(c, seq: self.audioSeq)
         }
         stopAudioWatch?()
         stopAudioWatch = startAudioWatch { [weak self] in self?.checkMicrophoneAudio() }
@@ -1840,7 +1874,7 @@ final class AppState: ObservableObject {
     private func clearAudioWarning() {
         guard audioWarningShowing else { return }
         audioWarningShowing = false
-        if listening || live, pillShowsMicState {
+        if microphoneActive, pillShowsMicState {
             overlay.model.set(state: .listening)
         }
     }
@@ -1857,14 +1891,20 @@ final class AppState: ObservableObject {
     /// without PCM stops: Live ends, push to talk stops listening. Quiet
     /// audio still delivers PCM, so it stays healthy.
     func checkMicrophoneAudio() {
-        guard listening || live else { return }
+        guard microphoneActive else { return }
         let now = audioClock()
+        if let deadline = handsFreeDeadline, now >= deadline {
+            endHandsFree("Speech recognition timed out. Turn Hands-free on to retry.")
+            return
+        }
         audioWatchLock.lock()
         let stalled = audioWatch.check(now: now)
         let stalledFor = audioWatch.stalledFor(now: now)
         audioWatchLock.unlock()
         if let stalledFor, stalledFor >= Self.micStopAfter {
-            if live {
+            if handsFree {
+                endHandsFree("Microphone stopped. Check your input device and try again.")
+            } else if live {
                 endLive(notify: true)
                 overlay.model.showError(Self.liveMicStopped)
             } else {
@@ -1882,12 +1922,152 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - Hands-free
+
+    func setHandsFree(_ on: Bool) {
+        guard on else { endHandsFree(); return }
+        guard !handsFreeRequested, !listening, !live, !wantsLive else { return }
+        handsFreeNote = nil
+        guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
+        guard let session, status == .connected else {
+            if status != .connecting { connect() }
+            handsFreeNote = "Turn on Hands-free once connected."
+            return
+        }
+        if let problem = checkReadiness(for: .spoken) {
+            handsFreeNote = problem.short
+            return
+        }
+        guard overlay.model.confirm == nil else { overlay.presentConfirmation(); return }
+        let locale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
+        guard handsFreeSpeech.supportsOnDevice(locale) else {
+            handsFreeNote = "Choose a language with Apple on-device dictation in Settings → Voice."
+            return
+        }
+        let run = UUID()
+        handsFreeRun = run
+        handsFreeStarting = true
+        handsFreeJob = Task { @MainActor [weak self, weak session] in
+            guard let self, let session, self.handsFreeRun == run else { return }
+            let allowed = await self.handsFreeSpeech.authorize()
+            guard self.handsFreeRun == run else { return }
+            guard allowed else {
+                self.endHandsFree("Allow Speech Recognition in Privacy & Security.")
+                return
+            }
+            if self.currentPermissions().microphone == .notAsked {
+                let granted = await self.requestMic()
+                guard self.handsFreeRun == run else { return }
+                guard granted else { self.endHandsFree("Allow Microphone in Privacy & Security."); return }
+            }
+            guard self.session === session, self.status == .connected, self.disclosureAccepted,
+                  !self.live, !self.listening, self.overlay.model.confirm == nil,
+                  self.checkReadiness(for: .spoken) == nil else { self.endHandsFree(); return }
+            self.handsFreeJob = nil
+            self.handsFreeLocale = locale
+            self.mic.deviceID = self.chosenMicrophone
+            self.beginAudioCapture(.handsFree)
+            do { try self.mic.start() } catch {
+                self.endAudioCapture()
+                self.endHandsFree("Microphone unavailable. Check your input device.")
+                return
+            }
+            session.resumeInput()
+            self.handsFree = true
+            self.handsFreeStarting = false
+            if self.pillShowsMicState { self.overlay.model.set(state: .listening) }
+        }
+    }
+
+    func endHandsFree(_ message: String? = nil) {
+        guard handsFreeRequested else { return }
+        handsFreeRun = UUID()
+        handsFreeJob?.cancel()
+        handsFreeJob = nil
+        handsFreeDeadline = nil
+        handsFreeSegmenter = HandsFreeSegmenter()
+        handsFreeNote = message
+        handsFreeStarting = false
+        guard handsFree else { return }
+        handsFree = false
+        endAudioCapture()
+        mic.stop()
+        mic.onChunk = nil
+        if pillShowsMicState {
+            if let message { overlay.model.showError(message) }
+            else { overlay.model.set(state: .idle) }
+        }
+    }
+
+    /// Serialized with the UI. Ignore audio during recognition and confirmation
+    /// instead of queueing commands for a later task or a different session.
+    func hearHandsFree(_ chunk: Data) {
+        guard handsFree, handsFreeJob == nil else { return }
+        guard let session, !session.stopped, status == .connected, !needsDisclosure else {
+            endHandsFree()
+            return
+        }
+        guard overlay.model.confirm == nil, label != .waiting else {
+            handsFreeSegmenter = HandsFreeSegmenter()
+            return
+        }
+        guard let event = handsFreeSegmenter.push(chunk) else { return }
+        guard case .utterance(let pcm) = event else {
+            handsFreeNote = "Long recording discarded. Pause, then try a shorter request."
+            return
+        }
+        let point = Displays.pointer
+        let pointer = ClientState.Point(x: point.x.rounded(), y: point.y.rounded())
+        let run = handsFreeRun
+        let turn = handsFreeTurn
+        handsFreeDeadline = audioClock() + 20
+        handsFreeNote = "Recognizing on this Mac…"
+        handsFreeJob = Task { @MainActor [weak self, weak session] in
+            guard let self, let session, self.handsFreeRun == run else { return }
+            defer {
+                if self.handsFreeRun == run {
+                    self.handsFreeJob = nil
+                    self.handsFreeDeadline = nil
+                }
+            }
+            let transcript: String
+            do {
+                transcript = try await self.handsFreeSpeech.transcribe(pcm, locale: self.handsFreeLocale)
+            } catch {
+                guard self.handsFreeRun == run else { return }
+                if error as? OnDeviceSpeechError == .nothingHeard || (error as NSError).code == 1110 {
+                    self.handsFreeNote = nil
+                } else {
+                    self.endHandsFree("On-device speech failed. Check Dictation and Speech Recognition.")
+                }
+                return
+            }
+            guard self.handsFreeRun == run else { return }
+            self.handsFreeNote = nil
+            guard self.handsFreeTurn == turn, self.session === session, self.status == .connected,
+                  !session.stopped, self.overlay.model.confirm == nil, self.label != .waiting,
+                  let command = HandsFreeRequest.command(transcript) else { return }
+            guard self.disclosureAccepted else { self.endHandsFree(); return }
+            if let problem = self.checkReadiness(for: .spoken) {
+                self.endHandsFree(problem.short)
+                return
+            }
+            if command.lowercased().trimmingCharacters(in: .punctuationCharacters) == "stop listening" {
+                self.endHandsFree()
+                return
+            }
+            self.overlay.model.transcript(command)
+            session.sendHandsFree(command, pointer: pointer)
+        }
+    }
+
     // MARK: - Live
 
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
+        if on { endHandsFree() }
         liveError = nil
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
@@ -1907,7 +2087,7 @@ final class AppState: ObservableObject {
         }
         if listening { stopListening() }
         mic.deviceID = chosenMicrophone
-        beginAudioCapture(requiresLive: true)
+        beginAudioCapture(.live)
         do { try mic.start() } catch {
             endAudioCapture()
             overlay.model.showError("Microphone unavailable")
@@ -1933,7 +2113,7 @@ final class AppState: ObservableObject {
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
-        guard !listening, !live else { return }
+        guard !listening, !live, !handsFreeRequested else { return }
         if overlay.model.confirm != nil {
             overlay.presentConfirmation()
             return
@@ -1966,7 +2146,7 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .listening)
         overlay.drawNow()
         mic.deviceID = chosenMicrophone
-        beginAudioCapture(requiresLive: false)
+        beginAudioCapture(.talk)
         do {
             try mic.start()
             listening = true
@@ -1990,6 +2170,7 @@ final class AppState: ObservableObject {
     /// The session a held Talk started on is closing: drop the recording, so
     /// releasing the key never submits part of a request on the next session.
     private func discardTalkOnDisconnect() {
+        endHandsFree()
         guard listening else { return }
         endAudioCapture()  // a late audio callback now belongs to no run
         mic.onChunk = nil

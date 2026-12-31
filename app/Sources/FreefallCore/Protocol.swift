@@ -484,8 +484,9 @@ public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
     public var replay: Bool?
     public var routine_only: Bool? = nil
-    /// The app's on-device transcript of a push to talk the brain could not
-    /// transcribe: handled as speech (docs/PROTOCOL.md).
+    /// Hands-free sends its own pointer. Push to talk uses input.audio.end.
+    public var pointer: ClientState.Point? = nil
+    /// The app's on-device transcript, handled as speech.
     public var spoken: Bool? = nil
     public init(text: String, replay: Bool? = nil, spoken: Bool? = nil) {
         self.text = text
