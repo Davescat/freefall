@@ -1,15 +1,10 @@
 import Foundation
-import FreefallClient
 
-/// All audio stays in memory on this Mac. The planner only gets the words
-/// after the wake phrase, and only from a final, complete utterance.
+/// Hands-free is explicitly enabled for the session. A final transcription
+/// is the whole request. Ignore silence and punctuation-only recognition.
 enum HandsFreeRequest {
     static func command(_ transcript: String) -> String? {
-        // Dictation can split the name into two words or add punctuation.
-        let line = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let prefix = line.range(of: #"^free\s*fall(?:[\s,.:!?…–—-]+)"#,
-                                      options: [.regularExpression, .caseInsensitive]) else { return nil }
-        let text = String(line[prefix.upperBound...])
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.contains(where: { $0.isLetter || $0.isNumber }) ? text : nil
     }
 }

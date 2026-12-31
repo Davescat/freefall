@@ -932,7 +932,7 @@ public final class ClientSession {
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
-    /// No audio or audio.end precedes a wake-word request. Preserve the
+    /// No audio or audio.end precedes a hands-free request. Preserve the
     /// pointer at the pause and never let late recognition undo a stop.
     public func sendHandsFree(_ text: String, pointer: ClientState.Point) {
         guard !stopped, !screensAsleep, live == nil, overlay?.model.confirm == nil else { return }

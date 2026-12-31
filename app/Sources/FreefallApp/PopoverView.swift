@@ -388,7 +388,7 @@ struct PopoverView: View {
                 Toggle("Hands-free", isOn: Binding(get: { state.handsFreeRequested }, set: { state.setHandsFree($0) }))
                     .disabled(state.live || state.listening || state.wantsLive)
                     .accessibilityLabel("Hands-free listening")
-                    .help("Listen on this Mac. Only requests starting with “Freefall” go to your regular model.")
+                    .help("While on, speech is transcribed on this Mac. Nearby voices can trigger actions.")
                 Spacer(minLength: 0)
                 Toggle("Live", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
                     .disabled(state.handsFreeRequested)
@@ -399,13 +399,13 @@ struct PopoverView: View {
             Group {
                 if state.handsFreeRequested {
                     Text(state.handsFreeNote ?? (state.handsFreeStarting ? "Checking permissions…"
-                         : "Mic on · Say “Freefall” before each request. Say “Freefall, stop listening” to switch off."))
+                         : "Mic on · Each phrase is a request. Toggle off to stop."))
                 } else if state.live {
                     Text(state.liveDetail ?? "Listening and watching")
                 } else if let error = state.handsFreeNote ?? state.liveError {
                     Text(error).foregroundStyle(P.cutawayInk).textSelection(.enabled)
                 } else {
-                    Text("Hands-free listens locally for “Freefall” + a request.")
+                    Text("Hands-free sends each phrase after a pause.")
                 }
             }
             .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)

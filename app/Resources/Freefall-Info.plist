@@ -37,7 +37,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Freefall listens while you hold Talk, or continuously when you turn on Hands-free or Live.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Hands-free uses on-device speech recognition to hear requests starting with Freefall. It also works as a fallback for Talk.</string>
+	<string>Hands-free transcribes speech on this Mac and sends each phrase as a request. On-device recognition also works as a fallback for Talk.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Freefall uses Apple Events to control apps on your Mac when you ask it to.</string>
 	<key>NSAccessibilityUsageDescription</key>

@@ -4,12 +4,14 @@ This fork adds **Hands-free** next to **Live** in the menu bar. Use your regular
 
 1. Quit the original Freefall before opening **Freefall Hands-Free**. Both copies use the same local helper port. They have separate macOS permissions and preferences.
 2. Connect your model, choose a mode and enable **Hands-free**. Allow Microphone and Speech Recognition when prompted. In Privacy & Security, use the **Freefall Hands-Free** entry for Screen Recording and Accessibility. If it is missing, click **+** and select the Hands-Free app. Quit and reopen it after granting access.
-3. Say **“Freefall, open Notes”** as one phrase. Pause for about 0.8 seconds. Wait for recognition to finish before asking again.
-4. Say **“Freefall, stop listening”**, switch Hands-free off, or use Stop to close the mic. Switching modes, disconnecting, screen lock and quitting also switch it off. It starts off at launch.
+3. Say **“Open Notes”** and pause for about 0.8 seconds. Each phrase becomes a request without a wake word. The microphone stays on between requests.
+4. Switch **Hands-free** off to close the mic and discard unfinished speech. Stop, a mode change, a disconnect, screen lock or quitting also closes it. It starts off at launch.
 
-The Mac transcribes short phrases in memory with Apple on-device speech recognition. Choose a supported language in Settings → Voice. Only a final transcript beginning with “Freefall” (including the dictation spelling “Free fall”) can submit a request. The wake word is removed first. A bare wake word does not arm the next phrase. Microphone audio from this mode stays on the Mac. Requests and screen context still follow the usual model, history, sharing and confirmation settings.
+**Nearby conversations and audio playing through speakers can trigger actions.** The menu bar shows **Mic on** while listening. Try Dry-run first.
 
-The menu bar shows **Mic on** while listening. Hands-free ignores audio during transcription and pending confirmations. Continuous recordings that reach 30 seconds are discarded. Anyone nearby, including audio playing through speakers, can say the wake word. It does not identify the speaker. Try Dry-run first.
+Apple speech recognition transcribes audio on this Mac. Choose a supported language in Settings → Voice. Microphone audio stays local. Transcribed requests and screen context follow the usual model, history, sharing and confirmation settings.
+
+Hands-free ignores audio during pending confirmations and discards recordings that reach 30 seconds. While recognition finishes, it can hold one follow-up phrase in memory for up to three seconds.
 
 ### Build this fork on Apple silicon
 

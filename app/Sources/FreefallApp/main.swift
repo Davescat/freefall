@@ -378,7 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
             b.title = (state.handsFree ? " Mic on · " : " ") + state.menuBarTitle
-            b.toolTip = state.handsFree ? "Hands-free is listening. Say “Freefall” before each request. \(state.sendingText)" : "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
+            b.toolTip = state.handsFree ? "Mic on. Hands-free sends each phrase after a pause. \(state.sendingText)" : "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
         } else {
             item.length = NSStatusItem.squareLength

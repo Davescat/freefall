@@ -494,7 +494,7 @@ private func runOverlayErrorReset(_ state: AppState) {
 private final class OfflineSpeechStub: OnDeviceRecognizer {
     var supported = true
     var granted = true
-    var result = "Freefall, open Safari"
+    var result = "open Safari"
     var delayed = false
     private let lock = NSLock()
     private var waiting: CheckedContinuation<String, Never>?
@@ -541,13 +541,14 @@ private final class OfflineSpeechStub: OnDeviceRecognizer {
         for _ in 0..<20 { mic.emit(quiet) }
     }
 
-    @Test func strictPrefixOnly() {
-        for ambient in ["", "Freefall!", "Freefall", "Hey Freefall, open Notes", "freefalling fast",
-                        "a free fall", "open Mail", "Freefall123 go", "Freefall ..."] {
-            #expect(HandsFreeRequest.command(ambient) == nil)
+    @Test func wholeRequestWithoutWakeWord() {
+        for empty in ["", "   ", "\n", "…?!"] {
+            #expect(HandsFreeRequest.command(empty) == nil)
         }
-        #expect(HandsFreeRequest.command(" Free fall, open Notes.") == "open Notes.")
-        #expect(HandsFreeRequest.command("FREEFALL — Show me this") == "Show me this")
+        #expect(HandsFreeRequest.command("  Open Notes. ") == "Open Notes.")
+        #expect(HandsFreeRequest.command("scroll down") == "scroll down")
+        #expect(HandsFreeRequest.command("42") == "42")
+        #expect(HandsFreeRequest.command("Free fall is a physics term") == "Free fall is a physics term")
     }
 
     @Test func pauseAndLimits() {
@@ -568,7 +569,7 @@ private final class OfflineSpeechStub: OnDeviceRecognizer {
         for _ in 0..<30 { #expect(detector.push(quiet) == nil) }
     }
 
-    @Test func staysOpenAcrossRequestsAndNeverForwardsAmbientSpeech() async throws {
+    @Test func staysOpenAcrossPlainRequestsUntilToggledOff() async throws {
         speech.delayed = true
         let state = try await started()
         var sent = [Envelope]()
@@ -576,17 +577,61 @@ private final class OfflineSpeechStub: OnDeviceRecognizer {
         connection.sentTap = { sent.append($0) }
         state.startListening()
         #expect(!state.live && !state.listening && mic.starts == 1)
-        for text in ["open Mail", "Freefall, open Notes", "Free fall scroll down", "Freefall stop listening."] {
+        for text in ["open Mail", "…", "open Notes", "scroll down"] {
             speech.result = text
             phrase()
             try await waitFor { speech.pending }
             speech.finish()
             try await waitFor { state.handsFreeNote == nil }
         }
-        #expect(sent.compactMap { $0.data["text"]?.string } == ["open Notes", "scroll down"])
+        #expect(sent.compactMap { $0.data["text"]?.string } == ["open Mail", "open Notes", "scroll down"])
         #expect(sent.allSatisfy { $0.type == EventType.inputTextAppend && $0.data["spoken"]?.bool == true && $0.data["pointer"] != nil })
         #expect(connection.sentFrames == 0)
+        #expect(state.handsFree && mic.starts == 1 && mic.stops == 0)
+        state.setHandsFree(false)
         #expect(!state.handsFree && mic.stops == 1 && state.audioSeq == 0)
+    }
+
+    @Test func followUpDuringRecognitionKeepsItsFirstWords() async throws {
+        speech.delayed = true
+        let state = try await started()
+        var sent = [String]()
+        state.session?.connection.sentTap = { if let text = $0.data["text"]?.string { sent.append(text) } }
+        phrase()
+        try await waitFor { speech.pending }
+        // Drive the next phrase on the main queue before allowing the first result.
+        for _ in 0..<10 { state.hearHandsFree(sound) }
+        for _ in 0..<20 { state.hearHandsFree(quiet) }
+        speech.finish()
+        try await waitFor { speech.pending && sent.count == 1 }
+        speech.result = "scroll down"
+        speech.finish()
+        try await waitFor { sent.count == 2 }
+        #expect(sent == ["open Safari", "scroll down"])
+        #expect(mic.starts == 1 && mic.stops == 0)
+        state.setHandsFree(false)
+    }
+
+    @Test func toggleOffDiscardsRecognitionAndBufferedSpeech() async throws {
+        speech.delayed = true
+        let state = try await started()
+        var sent = false
+        state.session?.connection.sentTap = { if $0.type == EventType.inputTextAppend { sent = true } }
+        phrase()
+        try await waitFor { speech.pending }
+        for _ in 0..<10 { state.hearHandsFree(sound) }
+        for _ in 0..<20 { state.hearHandsFree(quiet) }
+        let oldCallback = mic.onChunk
+        state.setHandsFree(false)
+        state.setHandsFree(true)
+        try await waitFor { state.handsFree }
+        speech.finish()
+        for _ in 0..<10 { oldCallback?(sound) }
+        for _ in 0..<20 { oldCallback?(quiet) }
+        try await Task.sleep(nanoseconds: 40_000_000)
+        #expect(!sent && !speech.pending)
+        #expect(state.handsFree && mic.starts == 2 && mic.stops == 1)
+        state.setHandsFree(false)
     }
 
     @Test func pendingTranscriptsCannotCrossStopOrConfirmation() async throws {

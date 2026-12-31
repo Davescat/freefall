@@ -479,6 +479,7 @@ final class AppState: ObservableObject {
     private var handsFreeDeadline: TimeInterval?
     private var handsFreeRun = UUID()
     private var handsFreeTurn = UUID()
+    private var nextPhrase: (pcm: Data, pointer: ClientState.Point, ended: TimeInterval)?
     @Published var live = false
     @Published var liveDetail: String?
     /// Why the last Live start failed, from the brain's live.state; shown
@@ -1443,6 +1444,7 @@ final class AppState: ObservableObject {
         s.events.confirmationOpened = { [weak self, weak s] in
             guard let self, self.session === s, self.handsFree else { return }
             self.handsFreeTurn = UUID()
+            self.nextPhrase = nil
             self.handsFreeSegmenter = HandsFreeSegmenter()
         }
         s.events.task = { [weak self, weak s] t in
@@ -1984,6 +1986,7 @@ final class AppState: ObservableObject {
         handsFreeRun = UUID()
         handsFreeJob?.cancel()
         handsFreeJob = nil
+        nextPhrase = nil
         handsFreeDeadline = nil
         handsFreeSegmenter = HandsFreeSegmenter()
         handsFreeNote = message
@@ -1999,15 +2002,16 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Serialized with the UI. Ignore audio during recognition and confirmation
-    /// instead of queueing commands for a later task or a different session.
+    /// Keep collecting the next phrase while Apple finishes the last one.
+    /// Never carry audio across a pending confirmation or a closed session.
     func hearHandsFree(_ chunk: Data) {
-        guard handsFree, handsFreeJob == nil else { return }
+        guard handsFree else { return }
         guard let session, !session.stopped, status == .connected, !needsDisclosure else {
             endHandsFree()
             return
         }
         guard overlay.model.confirm == nil, label != .waiting else {
+            nextPhrase = nil
             handsFreeSegmenter = HandsFreeSegmenter()
             return
         }
@@ -2018,6 +2022,15 @@ final class AppState: ObservableObject {
         }
         let point = Displays.pointer
         let pointer = ClientState.Point(x: point.x.rounded(), y: point.y.rounded())
+        if handsFreeJob != nil {
+            // Keep at most one follow-up. Never build a backlog of commands.
+            nextPhrase = (pcm, pointer, audioClock())
+            return
+        }
+        recognizeHandsFree(pcm, pointer: pointer, session: session)
+    }
+
+    private func recognizeHandsFree(_ pcm: Data, pointer: ClientState.Point, session: ClientSession) {
         let run = handsFreeRun
         let turn = handsFreeTurn
         handsFreeDeadline = audioClock() + 20
@@ -2028,6 +2041,13 @@ final class AppState: ObservableObject {
                 if self.handsFreeRun == run {
                     self.handsFreeJob = nil
                     self.handsFreeDeadline = nil
+                    let next = self.nextPhrase
+                    self.nextPhrase = nil
+                    if let next, self.audioClock() - next.ended <= 3, self.session === session,
+                       self.status == .connected, !session.stopped, self.disclosureAccepted,
+                       self.overlay.model.confirm == nil, self.label != .waiting {
+                        self.recognizeHandsFree(next.pcm, pointer: next.pointer, session: session)
+                    }
                 }
             }
             let transcript: String
@@ -2050,10 +2070,6 @@ final class AppState: ObservableObject {
             guard self.disclosureAccepted else { self.endHandsFree(); return }
             if let problem = self.checkReadiness(for: .spoken) {
                 self.endHandsFree(problem.short)
-                return
-            }
-            if command.lowercased().trimmingCharacters(in: .punctuationCharacters) == "stop listening" {
-                self.endHandsFree()
                 return
             }
             self.overlay.model.transcript(command)
